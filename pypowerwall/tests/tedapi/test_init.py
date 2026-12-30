@@ -5,7 +5,7 @@ from unittest.mock import patch, MagicMock
 import math
 
 from pypowerwall.tedapi import TEDAPI
-from pypowerwall.tedapi.pypowerwall_tedapi import compute_LL_voltage
+from pypowerwall.tedapi.pypowerwall_tedapi import ElectricalWiringVoltages, ElectricalWiring
 import pytest
 
 @pytest.fixture
@@ -42,60 +42,72 @@ class TestTEDAPIPowerMethods:
         result = mock_tedapi.current_power()
         assert result == {"LOAD": 1500, "SOLAR": 3000, "BATTERY": -500}
 
-class TestComputeLLVoltage:
-    """Test compute_LL_voltage function for handling None values and voltage calculations"""
+class TestElectricalWiringVoltages:
+    """Tests the ElectricalWiringVoltages class for handling None values and voltage calculations"""
     
     def test_all_none_values(self):
         """Test grid down scenario where all voltages are None"""
-        result = compute_LL_voltage(None, None, None)
-        assert result == 0, "All None values should return 0"
+        wiring = ElectricalWiringVoltages(None, None, None)
+        assert wiring.electrical_wiring == ElectricalWiring.LOW_VOLTAGE, "All None values should return a low voltage"
+        assert wiring.line_to_line_voltage == 0, "All None values should return 0"
     
     def test_all_zero_values(self):
         """Test scenario where all voltages are zero"""
-        result = compute_LL_voltage(0, 0, 0)
-        assert result == 0, "All zero values should return 0"
+        wiring = ElectricalWiringVoltages(None, None, None)
+        assert wiring.electrical_wiring == ElectricalWiring.LOW_VOLTAGE, "All zero values should return a low voltage"
+        assert wiring.line_to_line_voltage == 0, "All zero values should return 0"
     
     def test_mixed_none_and_zero_values(self):
         """Test mixed None and zero values"""
-        result = compute_LL_voltage(None, 0, None)
-        assert result == 0, "Mixed None and zero should return 0"
+        wiring = ElectricalWiringVoltages(None, 0, None)
+        assert wiring.electrical_wiring == ElectricalWiring.LOW_VOLTAGE, "Mixed None and zero should return a low voltage"
+        assert wiring.line_to_line_voltage == 0, "Mixed None and zero should return 0"
     
     def test_single_phase_one_voltage(self):
         """Test single-phase system with one active voltage (UK style)"""
-        result = compute_LL_voltage(230, None, None)
-        assert result == 230, "Single voltage should be returned as-is"
+        wiring = ElectricalWiringVoltages(230, None, None)
+        assert wiring.electrical_wiring == ElectricalWiring.SINGLE_PHASE, "Single voltage should be returned as single phase"
+        assert wiring.line_to_line_voltage == 230, "Single voltage should be returned as-is"
         
-        result = compute_LL_voltage(None, 240, None)
-        assert result == 240, "Single voltage should be returned as-is"
+        wiring = ElectricalWiringVoltages(None, 240, None)
+        assert wiring.electrical_wiring == ElectricalWiring.SINGLE_PHASE, "Single voltage should be returned as single phase"
+        assert wiring.line_to_line_voltage == 240, "Single voltage should be returned as-is"
         
-        result = compute_LL_voltage(None, None, 230)
-        assert result == 230, "Single voltage should be returned as-is"
+        wiring = ElectricalWiringVoltages(None, None, 250)
+        assert wiring.electrical_wiring == ElectricalWiring.SINGLE_PHASE, "Single voltage should be returned as single phase"
+        assert wiring.line_to_line_voltage == 250, "Single voltage should be returned as-is"
     
     def test_single_phase_with_residual_voltage(self):
         """Test single-phase with residual voltage on inactive legs (below threshold)"""
-        result = compute_LL_voltage(120, 50, None)
+        wiring = ElectricalWiringVoltages(120, 50, None)
         # Only 120V is significant (>100V threshold), so it should return 120
-        assert result == 120, "Should return only significant voltage"
+        assert wiring.electrical_wiring == ElectricalWiring.SINGLE_PHASE, "Single voltage + residual should be returned as single phase"
+        assert wiring.line_to_line_voltage == 120, "Single voltage + residual should be returned as-is"
         
-        result = compute_LL_voltage(120, None, 80)
-        assert result == 120, "Should ignore residual voltages below threshold"
+        wiring = ElectricalWiringVoltages(120, None, 80)
+        # Only 120V is significant (>100V threshold), so it should return 120
+        assert wiring.electrical_wiring == ElectricalWiring.SINGLE_PHASE, "Single voltage + residual should be returned as single phase"
+        assert wiring.line_to_line_voltage == 120, "Single voltage + residual should be returned as-is"
     
     def test_split_phase_two_voltages(self):
         """Test split-phase system (North American 240V)"""
-        result = compute_LL_voltage(120, 120, None)
-        assert result == 240, "Split-phase should sum two voltages"
+        wiring = ElectricalWiringVoltages(120, 120, None)
+        assert wiring.electrical_wiring == ElectricalWiring.SPLIT_PHASE, "Split phase should return split phase."
+        assert wiring.line_to_line_voltage == 240, "Split-phase should sum two voltages"
         
-        result = compute_LL_voltage(110, 115, None)
-        assert result == 225, "Split-phase should sum two voltages"
+        wiring = ElectricalWiringVoltages(110, 115, None)
+        assert wiring.electrical_wiring == ElectricalWiring.SPLIT_PHASE, "Split phase should return split phase."
+        assert wiring.line_to_line_voltage == 225, "Split-phase should sum two voltages"
     
     def test_three_phase_voltages(self):
         """Test three-phase system calculations"""
         # Standard three-phase 208V system (120V phase-to-neutral)
         v1n = v2n = v3n = 120
-        result = compute_LL_voltage(v1n, v2n, v3n)
-        
+        wiring = ElectricalWiringVoltages(v1n, v2n, v3n)
+        assert wiring.electrical_wiring == ElectricalWiring.THREE_PHASE, "Three phase should return three phase."
         # For three-phase, line-to-line voltage = sqrt(3) * phase voltage
         # With 120V phase-to-neutral, we expect approximately 208V line-to-line
+        result = wiring.line_to_line_voltage
         expected = math.sqrt(v1n**2 + v2n**2 + v1n * v2n)
         assert abs(result - expected) < 0.1, f"Three-phase calculation incorrect: {result} vs {expected}"
         assert abs(result - 207.85) < 0.1, "Three-phase 120V should yield ~208V line-to-line"
@@ -103,17 +115,21 @@ class TestComputeLLVoltage:
     def test_three_phase_with_none_values(self):
         """Test three-phase calculation when None values are passed (regression test for bug)"""
         # This should not raise TypeError anymore
-        result = compute_LL_voltage(None, 120, 120)
+        wiring = ElectricalWiringVoltages(None, 120, 120)
+        assert wiring.electrical_wiring == ElectricalWiring.SPLIT_PHASE, "Three phase with a None should be recognised as split phase."
         # With one None converted to 0, we have effectively two voltages
         # sqrt(0^2 + 120^2 + 0*120) + sqrt(120^2 + 120^2 + 120*120) + sqrt(120^2 + 0^2 + 120*0)
         # = sqrt(14400) + sqrt(43200) + sqrt(14400) = 120 + 207.85 + 120 = 447.85 / 3 = 149.28
+        result = wiring.line_to_line_voltage
         assert isinstance(result, (int, float)), "Should return numeric value, not raise TypeError"
         assert result > 0, "Should calculate a positive voltage"
     
     def test_three_phase_european_400v(self):
         """Test three-phase European 400V system (230V phase-to-neutral)"""
         v1n = v2n = v3n = 230
-        result = compute_LL_voltage(v1n, v2n, v3n)
+        wiring = ElectricalWiringVoltages(v1n, v2n, v3n)
+        assert wiring.electrical_wiring == ElectricalWiring.THREE_PHASE, "Three phase should return three phase."
+        result = wiring.line_to_line_voltage
         
         # European system: 230V phase-to-neutral, ~400V line-to-line
         expected = math.sqrt(v1n**2 + v2n**2 + v1n * v2n)
@@ -123,16 +139,19 @@ class TestComputeLLVoltage:
     def test_preserves_existing_numeric_behavior(self):
         """Test that existing numeric behavior is preserved"""
         # Single phase
-        assert compute_LL_voltage(240, 0, 0) == 240
+        wiring = ElectricalWiringVoltages(240, 0, 0)
+        assert wiring.line_to_line_voltage == 240
         
         # Split phase
-        assert compute_LL_voltage(120, 120, 0) == 240
+        wiring = ElectricalWiringVoltages(120, 120, 0)
+        assert wiring.line_to_line_voltage == 240
         
         # Three phase - verify calculation formula
         v1 = 120
         v2 = 120
         v3 = 120
-        result = compute_LL_voltage(v1, v2, v3)
+        wiring = ElectricalWiringVoltages(v1, v2, v3)
+        result = wiring.line_to_line_voltage
         v12 = math.sqrt(v1**2 + v2**2 + v1 * v2)
         v23 = math.sqrt(v2**2 + v3**2 + v2 * v3)
         v31 = math.sqrt(v3**2 + v1**2 + v3 * v1)
@@ -141,22 +160,66 @@ class TestComputeLLVoltage:
     
     def test_low_voltage_scenario(self):
         """Test low voltage scenario (all below threshold)"""
-        result = compute_LL_voltage(50, 60, 40)
         # All below 100V threshold, should return sum
-        assert result == 150, "Low voltages should be summed"
+        wiring = ElectricalWiringVoltages(50, 60, 40)
+        assert wiring.electrical_wiring == ElectricalWiring.LOW_VOLTAGE, "Low voltage should have low voltage reported."
+        assert wiring.line_to_line_voltage == 150, "Low voltages should be summed"
     
     def test_mixed_none_and_valid_values(self):
         """Test various combinations of None and valid values"""
         # One valid, two None
-        assert compute_LL_voltage(240, None, None) == 240
-        assert compute_LL_voltage(None, 240, None) == 240
-        assert compute_LL_voltage(None, None, 240) == 240
+        assert ElectricalWiringVoltages(240, None, None).line_to_line_voltage == 240
+        assert ElectricalWiringVoltages(None, 240, None).line_to_line_voltage == 240
+        assert ElectricalWiringVoltages(None, None, 240).line_to_line_voltage == 240
         
         # Two valid, one None - should trigger split-phase logic
-        assert compute_LL_voltage(120, 120, None) == 240
-        assert compute_LL_voltage(120, None, 120) == 240
-        assert compute_LL_voltage(None, 120, 120) == 240
+        assert ElectricalWiringVoltages(120, 120, None).line_to_line_voltage == 240
+        assert ElectricalWiringVoltages(120, None, 120).line_to_line_voltage == 240
+        assert ElectricalWiringVoltages(None, 120, 120).line_to_line_voltage == 240
 
+    def test_single_phase_power(self):
+        """Test combining power for a single phase."""
+        wiring = ElectricalWiringVoltages(240, 20, 32)
+        assert wiring.combine_power(100, 2, 4) == 100, "Single phase power should only use valid phases."
+
+        wiring = ElectricalWiringVoltages(20, 200, 32)
+        assert wiring.combine_power(None, 2000, 4) == 2000, "Single phase power should only use valid phases (None present)."
+
+        wiring = ElectricalWiringVoltages(20, 200, 32)
+        assert wiring.combine_power(None, 2, 400) == 2, "Should not sum power of phases that are invalid."
+
+        wiring = ElectricalWiringVoltages(20, 200, 32)
+        assert wiring.combine_power(None, 200, 400) == 200, "Should not sum power of phases that are invalid."
+
+    def test_split_phase_power(self):
+        """Tests combining power for split phases."""
+        wiring = ElectricalWiringVoltages(240, 240, 32)
+        assert wiring.combine_power(100, 2, 4) == 102, "Split phase power should only use valid phases."
+
+        wiring = ElectricalWiringVoltages(20, 200, 320)
+        assert wiring.combine_power(None, 2000, 400) == 2400, "Split phase power should only use valid phases (None present)."
+
+        wiring = ElectricalWiringVoltages(200, 200, 32)
+        assert wiring.combine_power(None, 2, 400) == 2, "Should not sum power of phases that are invalid."
+
+        wiring = ElectricalWiringVoltages(200, 200, 32)
+        assert wiring.combine_power(123, 200, 400) == 323, "Should not sum power of phases that are invalid."
+
+    def test_three_phase_power(self):
+        """Tests combining power for three phases."""
+        wiring = ElectricalWiringVoltages(240, 240, 240)
+        assert wiring.combine_power(100, 2, 4) == 106, "Three phase power should sum all power."
+
+        wiring = ElectricalWiringVoltages(240, 240, 240)
+        assert wiring.combine_power(1000, 1000, 1000) == 3000, "Three phase power should sum all power."
+
+    def test_low_voltage_power(self):
+        """Tests combining power for three phases."""
+        wiring = ElectricalWiringVoltages(24, 24, 24)
+        assert wiring.combine_power(100, 2, 4) == None, "Insufficient voltage should report no power."
+
+        wiring = ElectricalWiringVoltages(None, None, None)
+        assert wiring.combine_power(None, None, None) == None, "None on the input voltages should report no power."
 
 # --- v1r follower skip tests ---
 

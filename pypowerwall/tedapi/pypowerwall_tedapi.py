@@ -1,7 +1,8 @@
 import json
 import logging
 import math
-from typing import Optional, Union
+from typing import List, Optional, Tuple, Union
+from enum import Enum, auto
 
 from pypowerwall import __version__
 from pypowerwall.pypowerwall_base import PyPowerwallBase
@@ -50,57 +51,155 @@ def go_duration(milliseconds) -> str:
         return f"{minutes}m{sec}s"
     return f"{sec}s"
 
+class ElectricalWiring(Enum):
+    """Enumerator that represents a wiring configuration."""
+    LOW_VOLTAGE = auto() # Hard to tell.
+    SINGLE_PHASE = auto()
+    SPLIT_PHASE = auto()
+    THREE_PHASE = auto()
 
-# Compute the line-to-line voltage of single, two and three phase legs
-def compute_LL_voltage(v1n=0, v2n=0, v3n=0):
-    """
-    Compute the line-to-line voltage for various electrical system configurations.
+class ElectricalWiringVoltages:
+    """Class that calculates the electrical wiring and combined voltage from 3 phase voltages.
     
-    This function handles single-phase, split-phase, and three-phase electrical systems
+    This class handles single-phase, split-phase, and three-phase electrical systems
     by analyzing voltage magnitudes and applying appropriate calculations based on the
-    number of legs with significant voltage (above 100V threshold).
-    
-    Args:
-        v1n (float): Line 1 to neutral voltage (default: 0)
-        v2n (float): Line 2 to neutral voltage (default: 0) 
-        v3n (float): Line 3 to neutral voltage (default: 0)
-    
-    Returns:
-        float: Calculated line-to-line voltage based on system configuration:
-               - Sum of all 3 if no significant voltages detected (low voltage scenario)
-               - Single voltage value for single-phase systems (one active leg)
-               - Sum of voltages for split-phase systems (two active legs, 180° out of phase)
-               - Average of all line-to-line voltages for three-phase systems (120° out of phase)
-    
-    Note:
-        Uses 100V threshold to distinguish significant voltages from residual voltages
-        that may appear on inactive legs in single-phase systems.
-    """
-    # Define a threshold for significant voltage
-    SIGNIFICANT_VOLTAGE = 100
+    number of legs with significant voltage (above 100V threshold)."""
+    def __init__(self, v1n:float|None=0, v2n:float|None=0, v3n:float|None=0) -> None:
+        """
+        Initialises the class with the three measuremd voltages.
 
-    # Check for single leg line voltage (UK)
-    active_voltages = [v for v in (v1n, v2n, v3n) if v and abs(v) > SIGNIFICANT_VOLTAGE]
-    if not active_voltages:
-        # Low voltage scenario - return the sum of all voltages (handle None values)
-        return (v1n or 0) + (v2n or 0) + (v3n or 0)
-    if len(active_voltages) == 1:
-        # single phase voltage - one leg, active leg
-        return active_voltages[0]
-    if len(active_voltages) == 2:
-        # split phase voltage - two legs, 180 degrees out of phase
-        return active_voltages[0] + active_voltages[1]
-    else:
-        # three phase voltage - 120 degrees out of phase
-        # Ensure None values are converted to 0 for arithmetic operations
-        v1 = v1n or 0
-        v2 = v2n or 0
-        v3 = v3n or 0
-        v12 = math.sqrt(v1**2 + v2**2 + v1 * v2)
-        v23 = math.sqrt(v2**2 + v3**2 + v2 * v3)
-        v31 = math.sqrt(v3**2 + v1**2 + v3 * v1)
-        avg_ll_voltage = (v12 + v23 + v31) / 3
-        return avg_ll_voltage
+        Args:
+            v1n (float): Line 1 to neutral voltage (default: 0)
+            v2n (float): Line 2 to neutral voltage (default: 0) 
+            v3n (float): Line 3 to neutral voltage (default: 0)
+        """
+        self.v1n = v1n
+        self.v2n = v2n
+        self.v3n = v3n
+
+    @property
+    def electrical_wiring(self) -> ElectricalWiring:
+        """
+        Computes the wiring scheme that is in place based on the voltages measured.
+
+        Returns:
+            ElectricalWiring: Enumerator that represents a wiring type.
+        """
+        active_voltages = self._active_voltages
+        if not active_voltages:
+            # Low voltage scenario - return the sum of all voltages (handle None values)
+            return ElectricalWiring.LOW_VOLTAGE
+        if len(active_voltages) == 1:
+            # single phase voltage - one leg, active leg
+            return ElectricalWiring.SINGLE_PHASE
+        if len(active_voltages) == 2:
+            # split phase voltage - two legs, 180 degrees out of phase
+            return ElectricalWiring.SPLIT_PHASE
+        else:
+            # three phase voltage - 120 degrees out of phase
+            return ElectricalWiring.THREE_PHASE
+
+    @property
+    def _active_phases(self) -> Tuple[bool, bool, bool]:
+        """
+        Determines which of the three phases have valid data.
+
+        Returns:
+            Tuple[bool, bool, bool]: True/False for each phase, True if valid.
+        """
+        # Define a threshold for significant voltage
+        SIGNIFICANT_VOLTAGE = 100
+
+        def is_valid(voltage:float|None) -> bool:
+            return voltage is not None and abs(voltage) > SIGNIFICANT_VOLTAGE
+
+        return is_valid(self.v1n), is_valid(self.v2n), is_valid(self.v3n)
+
+    def _filter_phases(self, values:Tuple[float|None, float|None, float|None]) -> List[float]:
+        """
+        Returns a list of values that are all valid - removes any phases that are invalid based on the voltage.
+
+        Args:
+            values (Tuple[float | None, float | None, float | None]): The values to filter.
+
+        Returns:
+            List[float|None]: Valid values (up to 3 elements).
+        """
+        result = []
+        for value, valid in zip(values, self._active_phases):
+            if valid:
+                result.append(value)
+
+        return result
+
+
+    @property
+    def _active_voltages(self) -> List[float]:
+        """
+        Calculates which of the provided voltages are actually meaningful.
+
+        Returns:
+            List[float]: List of relevant voltages (up to 3 elements).
+        """
+        return self._filter_phases((self.v1n, self.v2n, self.v3n))
+
+    @property
+    def line_to_line_voltage(self) -> float:
+        """
+        Computes the line to line voltage that is appropriate for the wiring scheme utilised.
+        
+        Returns:
+            float: Calculated line-to-line voltage based on system configuration:
+                - Sum of all 3 if no significant voltages detected (low voltage scenario)
+                - Single voltage value for single-phase systems (one active leg)
+                - Sum of voltages for split-phase systems (two active legs, 180° out of phase)
+                - Average of all line-to-line voltages for three-phase systems (120° out of phase)
+        
+        Note:
+            Uses 100V threshold to distinguish significant voltages from residual voltages
+            that may appear on inactive legs in single-phase systems.
+        """
+        wiring = self.electrical_wiring
+        active_voltages = self._active_voltages
+        if wiring == ElectricalWiring.LOW_VOLTAGE:
+            # Low voltage scenario - return the sum of all voltages (handle None values)
+            return (self.v1n or 0) + (self.v2n or 0) + (self.v3n or 0)
+        if wiring == ElectricalWiring.SINGLE_PHASE:
+            # single phase voltage - one leg, active leg
+            return active_voltages[0]
+        if wiring == ElectricalWiring.SPLIT_PHASE:
+            # split phase voltage - two legs, 180 degrees out of phase
+            return active_voltages[0] + active_voltages[1]
+        else:
+            # three phase voltage - 120 degrees out of phase
+            # Ensure None values are converted to 0 for arithmetic operations
+            v1 = self.v1n or 0
+            v2 = self.v2n or 0
+            v3 = self.v3n or 0
+            v12 = math.sqrt(v1**2 + v2**2 + v1 * v2)
+            v23 = math.sqrt(v2**2 + v3**2 + v2 * v3)
+            v31 = math.sqrt(v3**2 + v1**2 + v3 * v1)
+            avg_ll_voltage = (v12 + v23 + v31) / 3
+            return avg_ll_voltage
+
+    def combine_power(self, p1n:float|None, p2n:float|None, p3n:float|None) -> float|None:
+        """
+        Based on the detected wiring configuration, combines the reported power per phase into a total power reading.
+        This works for both real, reactive and apparent power.
+
+        Args:
+            p1n (float | None): The power on phase A.
+            p2n (float | None): The power on phase B.
+            p3n (float | None): The power on phace C.
+
+        Returns:
+            float|None: The combined power.
+        """
+        active_phase_power = self._filter_phases((p1n, p2n, p3n))
+        if len(active_phase_power) > 0:
+            return sum([i for i in active_phase_power if i is not None])
+        else:
+            return None
 
 # Gateway SOLAR aggregate at or below this (watts) counts as "missing" while
 # SolarMeterComms is active. Usually exactly 0, but observed as 1 W three times in
@@ -677,6 +776,7 @@ class PyPowerwallTEDAPI(PyPowerwallBase):
         neurio_readings = lookup(status, ("neurio", "readings"))
         v1n = v2n = v3n = 0
         i1 = i2 = i3 = 0
+        inst_reactive_power_a = inst_reactive_power_b = inst_reactive_power_c = 0
         used_meter = None
         # Prefer Meter X
         if meter_x and not meter_x.get("isMIA", False):
@@ -697,6 +797,9 @@ class PyPowerwallTEDAPI(PyPowerwallBase):
             inst_real_power_c = meter_x.get("METER_X_CTC_InstRealPower")
             if inst_real_power_c is not None and inst_real_power_c < 0:
                 i3 = -abs(i3)
+            inst_reactive_power_a = meter_x.get("METER_X_CTA_InstReactivePower")
+            inst_reactive_power_b = meter_x.get("METER_X_CTB_InstReactivePower")
+            inst_reactive_power_c = meter_x.get("METER_X_CTC_InstReactivePower")
             used_meter = "Meter X"
         # Fallback to Meter Z
         elif meter_z and not meter_z.get("isMIA", False):
@@ -716,6 +819,9 @@ class PyPowerwallTEDAPI(PyPowerwallBase):
             inst_real_power_c = meter_z.get("METER_Z_CTC_InstRealPower")
             if inst_real_power_c is not None and inst_real_power_c < 0:
                 i3 = -abs(i3)
+            inst_reactive_power_a = meter_x.get("METER_Z_CTA_InstReactivePower")
+            inst_reactive_power_b = meter_x.get("METER_Z_CTB_InstReactivePower")
+            inst_reactive_power_c = meter_x.get("METER_Z_CTC_InstReactivePower") # C doesn't appear to be always present.
             used_meter = "Meter Z"
         # Fallback to Neurio
         elif neurio_readings and len(neurio_readings) > 0:
@@ -730,15 +836,19 @@ class PyPowerwallTEDAPI(PyPowerwallBase):
                     continue
                 current = math.copysign(d.get("InstCurrent", 0), d.get("InstRealPower", 0))
                 voltage = d.get("InstVoltage", 0)
+                reactive_power = d.get("InstReactivePower") or 0
                 if i == 1:
                     i1 = current
                     v1n = voltage
+                    inst_reactive_power_a = reactive_power
                 elif i == 2:
                     i2 = current
                     v2n = voltage
+                    inst_reactive_power_b = reactive_power
                 elif i == 3:
                     i3 = current
                     v3n = voltage
+                    inst_reactive_power_c = reactive_power
                 i += 1
                 used_meter = "Neurio"
         # Fallback to a Tesla Remote Meter (wireless CT meter) assigned to the site/grid location -
@@ -758,26 +868,34 @@ class PyPowerwallTEDAPI(PyPowerwallBase):
                     continue
                 current = math.copysign(d.get("InstCurrent") or 0, d.get("InstRealPower") or 0)
                 voltage = d.get("InstVoltage") or 0
+                reactive_power = d.get("InstReactivePower") or 0
                 if idx == 0:
                     i1 = current
                     v1n = voltage
+                    inst_reactive_power_a = reactive_power
                 elif idx == 1:
                     i2 = current
                     v2n = voltage
+                    inst_reactive_power_b = reactive_power
                 elif idx == 2:
                     i3 = current
                     v3n = voltage
+                    inst_reactive_power_c = reactive_power
             if site_cts:
                 used_meter = "Remote Meter"
         # Handle 2-phase (single phase) vs 3-phase
         if v3n == 0:
             v3n = None
-        vll_site = compute_LL_voltage(v1n, v2n, v3n)
+
+        wiring = ElectricalWiringVoltages(v1n, v2n, v3n)
+        inst_reactive_power = wiring.combine_power(inst_reactive_power_a, inst_reactive_power_b, inst_reactive_power_c)
+        vll_site = wiring.line_to_line_voltage
         if vll_site == 0:
             vll_site = None
         i_site = grid_power / vll_site if vll_site and grid_power is not None else None
         return {
             "instant_power": grid_power,
+            "instant_reactive_power": inst_reactive_power,
             "instant_average_voltage": vll_site,
             "instant_average_current": i_site,
             "i_a_current": i1,
@@ -795,7 +913,8 @@ class PyPowerwallTEDAPI(PyPowerwallBase):
         v1n = v_load.get("ISLAND_VL1N_Load", 0)
         v2n = v_load.get("ISLAND_VL2N_Load", 0)
         v3n = v_load.get("ISLAND_VL3N_Load", 0)
-        vll_load = compute_LL_voltage(v1n, v2n, v3n)
+        inst_reactive_power_a = inst_reactive_power_b = inst_reactive_power_c = 0
+        vll_load = ElectricalWiringVoltages(v1n, v2n, v3n).line_to_line_voltage
         if vll_load == 0:
             vll_load = None
         i_load = load_power / vll_load if vll_load and load_power is not None else None
@@ -846,12 +965,22 @@ class PyPowerwallTEDAPI(PyPowerwallBase):
         yi2 = meter_y.get("METER_Y_CTB_I", 0)
         yi3 = meter_y.get("METER_Y_CTC_I", 0)
         current_source = "Meter Y" if (yi1 or yi2 or yi3) else None
+        reactive_power_source = None
+
+        # Get reactive power from meter Y
+        yv1 = meter_y.get("METER_Y_VL1N", 0)
+        yv2 = meter_y.get("METER_Y_VL2N", 0)
+        yv3 = meter_y.get("METER_Y_VL3N", 0)
+        y_wiring = ElectricalWiringVoltages(yv1, yv2, yv3)
+        inst_reactive_power_a = meter_y.get("METER_Y_CTA_InstReactivePower")
+        inst_reactive_power_b = meter_y.get("METER_Y_CTB_InstReactivePower")
+        inst_reactive_power_c = meter_y.get("METER_Y_CTC_InstReactivePower")
+        inst_reactive_power = y_wiring.combine_power(inst_reactive_power_a, inst_reactive_power_b, inst_reactive_power_c)
+        if inst_reactive_power:
+            reactive_power_source = "Meter Y"
         # If no voltage data check METER_Y_AcMeasurements
         if not vll_solar:
-            yv1 = meter_y.get("METER_Y_VL1N", 0)
-            yv2 = meter_y.get("METER_Y_VL2N", 0)
-            yv3 = meter_y.get("METER_Y_VL3N", 0)
-            vll_solar = compute_LL_voltage(yv1, yv2, yv3)
+            vll_solar = y_wiring.line_to_line_voltage
             if vll_solar:
                 voltage_source = "Meter Y"
         # Fallback to a Tesla Remote Meter (wireless CT meter) for whichever of voltage/current is
@@ -863,6 +992,7 @@ class PyPowerwallTEDAPI(PyPowerwallBase):
             if solar_cts:
                 v1n = v2n = v3n = 0
                 currents = [0, 0, 0]
+                reactive_power = [0, 0, 0]
                 for d in solar_cts:
                     # Map by the CT's own slot (0/1/2), not iteration order, so a
                     # skipped slot (e.g. cts=[True, False, True, False]) still
@@ -872,6 +1002,7 @@ class PyPowerwallTEDAPI(PyPowerwallBase):
                         continue
                     currents[idx] = math.copysign(d.get("InstCurrent") or 0, d.get("InstRealPower") or 0)
                     voltage = d.get("InstVoltage") or 0
+                    reactive_power[idx] = d.get("InstReactivePower") or 0
                     if idx == 0:
                         v1n = voltage
                     elif idx == 1:
@@ -881,18 +1012,27 @@ class PyPowerwallTEDAPI(PyPowerwallBase):
                 if not current_source:
                     yi1, yi2, yi3 = currents
                     current_source = "Remote Meter"
+
+                remote_meter_wiring = ElectricalWiringVoltages(v1n, v2n, v3n)
                 if not vll_solar:
                     if v3n == 0:
                         v3n = None
-                    vll_solar = compute_LL_voltage(v1n, v2n, v3n) or 0
+                    vll_solar = remote_meter_wiring.line_to_line_voltage or 0
                     if vll_solar:
                         voltage_source = "Remote Meter"
+
+                if not inst_reactive_power:
+                    inst_reactive_power = remote_meter_wiring.combine_power(reactive_power[0], reactive_power[1], reactive_power[2])
+                    if inst_reactive_power:
+                        reactive_power_source = "Remote Meter"
+
         # The no-current-source wording matches the pre-remote-meter fixed string
         # ("...PVAC, calculated current from power") so existing installs' output
         # is unchanged; only cases the old string misdescribed read differently.
         current_desc = (f"current from {current_source}" if current_source
                         else "calculated current from power")
-        disclaimer = f"solar: voltage from {voltage_source or 'unknown'}, {current_desc}"
+        reactive_power_desc = f", reactive power from {reactive_power_source}" if reactive_power_source else ""
+        disclaimer = f"solar: voltage from {voltage_source or 'unknown'}, {current_desc}{reactive_power_desc}"
         if vll_solar == 0:
             vll_solar = None
         i_solar = solar_power / vll_solar if vll_solar and solar_power is not None else None
@@ -900,6 +1040,7 @@ class PyPowerwallTEDAPI(PyPowerwallBase):
             "instant_power": solar_power,
             "instant_average_voltage": vll_solar,
             "instant_average_current": i_solar,
+            "instant_reactive_power": inst_reactive_power,
             "i_a_current": yi1,
             "i_b_current": yi2,
             "i_c_current": yi3,
